@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Backups, volcados y credenciales locales (NO subir nunca al repo)
+*.bin
+*.xml
+*.cfg
+*.bak
+*.log
+*.pcap
+*.pcapng
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
