@@ -1,0 +1,2 @@
+# Backend criptográfico recomendado (alternativas soportadas por el script: pycryptodomex o pycryptodome)
+cryptography>=41.0.0
