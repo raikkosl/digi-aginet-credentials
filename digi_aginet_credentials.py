@@ -90,32 +90,41 @@ def _is_commented_out(text, start):
 
 
 def _strip_js_line_comments(text):
-    """Strip /* ... */ and full-line or unquoted // comments safely per line."""
+    """Strip /* ... */ and // comments (full-line and inline) outside quoted strings."""
     out = []
-    in_block = False
-    for line in text.splitlines():
-        if in_block:
-            end = line.find("*/")
-            if end == -1:
+    i, n = 0, len(text)
+    in_quote = None
+    while i < n:
+        ch = text[i]
+        if in_quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
                 continue
-            line = line[end + 2:]
-            in_block = False
-        while "/*" in line:
-            o = line.find("/*")
-            prefix = _QUOTED_RE.sub("", line[:o])
-            if "/*" in prefix or prefix.count('"') % 2 or prefix.count("'") % 2:
-                break
-            c = line.find("*/", o + 2)
-            if c == -1:
-                line = line[:o]
-                in_block = True
-                break
-            line = line[:o] + line[c + 2:]
-        stripped = line.lstrip()
-        if stripped.startswith("//"):
+            if ch == in_quote or ch == "\n":
+                in_quote = None
+            i += 1
             continue
-        out.append(line)
-    return "\n".join(out)
+        if ch in ('"', "'"):
+            in_quote = ch
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            end = text.find("\n", i + 2)
+            if end == -1:
+                break
+            out.append("\n")
+            i = end + 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            if end == -1:
+                break
+            i = end + 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def looks_like_xml(blob):
@@ -578,7 +587,7 @@ def credential_summary(groups):
         if leaf_tag == "x_tp_usercfg":
             admin_config.append((
                 path,
-                (first(fields, "adminusername", "adminname"), fields.get("adminpwd")),
+                (first(fields, "adminusername", "adminname"), first(fields, "adminpwd", "adminpwdbackup")),
                 inherited_enable,
             ))
         else:
@@ -631,8 +640,9 @@ def print_credentials(groups):
             print(f"{label} password: {display_value(password)}")
         else:
             for ctx, (username, password) in accounts:
-                print(f"{label} [{ctx}] user: {display_value(username)}")
-                print(f"{label} [{ctx}] password: {display_value(password)}")
+                safe_ctx = display_value(ctx)
+                print(f"{label} [{safe_ctx}] user: {display_value(username)}")
+                print(f"{label} [{safe_ctx}] password: {display_value(password)}")
 
 
 class RouterHTTP:
@@ -830,7 +840,7 @@ class ScriptLinks(HTMLParser):
 def js_variable(text, name):
     pattern = re.compile(
         r"(?<![\w$])" + re.escape(name)
-        + r"""\s*=\s*(?:"([^"]*)"|'([^']*)'|(\d+))(?=[ \t]*(?:;|//|/\*|\r|\n|$))"""
+        + r"""\s*=\s*(?:"([^"]*)"|'([^']*)'|(\d+))(?=[ \t]*(?:[;,]|//|/\*|\r|\n|$))"""
     )
     for match in pattern.finditer(text):
         if _is_commented_out(text, match.start()):
@@ -1356,6 +1366,8 @@ def main():
     client = RouterClient(transport, crypto, debug=args.debug)
     print("Comprobando el protocolo de acceso del router...")
     client.prepare()
+    if transport.scheme == "http":
+        print("Aviso: HTTPS no disponible; usando HTTP sin TLS en la red local.")
     username = input("Usuario: ").strip()
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
