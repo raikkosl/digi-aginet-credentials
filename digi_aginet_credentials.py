@@ -38,19 +38,32 @@ import warnings
 import xml.etree.ElementTree as ET
 import zlib
 from html.parser import HTMLParser
+from typing import NamedTuple
 from urllib.parse import quote, urljoin, urlsplit
 
 
 MAX_RESPONSE = 4 * 1024 * 1024
 MAX_XML = 4 * 1024 * 1024
+
+
+class ProductId(NamedTuple):
+    label: str
+    value: int
+
+
+class DesKey(NamedTuple):
+    label: str
+    key: bytes
+
+
 KNOWN_PRODUCT_IDS = (
-    ("XGB430v Pro", 1083710977),
-    ("XB232v Pro", 502691585),
+    ProductId("XGB430v Pro", 1083710977),
+    ProductId("XB232v Pro", 502691585),
 )
 BASE_KEY = bytes.fromhex("748da50bf93e2dcf")
 STATIC_DES_KEYS = (
-    ("TP-Link static 478d", bytes.fromhex("478da50bf9e3d2cf")),
-    ("TP-Link base 748d", BASE_KEY),
+    DesKey("TP-Link static 478d", bytes.fromhex("478da50bf9e3d2cf")),
+    DesKey("TP-Link base 748d", BASE_KEY),
 )
 TIMEOUT = 12
 EMPTY_VALUES = {"", "(null)", "null", "none", "n/a"}
@@ -480,6 +493,11 @@ def _is_enabled(value):
     return value is not None and value.strip().lower() in ENABLED_VALUES
 
 
+def first_nonempty(fields, *keys):
+    """Devuelve el primer valor no vacío de 'fields' (dict en minúsculas) entre 'keys'."""
+    return next((fields[k] for k in keys if k in fields and _is_nonempty(fields[k])), None)
+
+
 def credential_groups(root):
     """Keep fields in their actual account/PPP/voice context; never guess SIP."""
     groups = {"Cuentas admin/user": [], "PPPoE": [], "VoIP / SIP": []}
@@ -577,9 +595,6 @@ def select_accounts(candidates):
 
 
 def credential_summary(groups):
-    def first(fields, *keys):
-        return next((fields[k] for k in keys if k in fields and _is_nonempty(fields[k])), None)
-
     admins, admin_config, ppp, sip = [], [], [], []
     for path, values, inherited_enable in groups.get("Cuentas admin/user", []):
         fields = {k.lower(): v for k, v in values.items()}
@@ -587,40 +602,41 @@ def credential_summary(groups):
         if leaf_tag == "x_tp_usercfg":
             admin_config.append((
                 path,
-                (first(fields, "adminusername", "adminname"), first(fields, "adminpwd", "adminpwdbackup")),
+                (first_nonempty(fields, "adminusername", "adminname"),
+                 first_nonempty(fields, "adminpwd", "adminpwdbackup")),
                 inherited_enable,
             ))
         else:
-            username = first(fields, "username", "user", "name")
+            username = first_nonempty(fields, "username", "user", "name")
             role = fields.get("role") or ""
             if username and (username.casefold() == "admin" or role.casefold() == "admin"):
                 admins.append((
                     path,
                     (username, fields.get("password")),
-                    first(fields, "enable") or inherited_enable,
+                    first_nonempty(fields, "enable") or inherited_enable,
                 ))
 
     for path, values, inherited_enable in groups.get("PPPoE", []):
         fields = {k.lower(): v for k, v in values.items()}
-        ctx = first(fields, "x_tp_connname", "name") or path
+        ctx = first_nonempty(fields, "x_tp_connname", "name") or path
         ppp.append((
             ctx,
             (fields.get("username"), fields.get("password")),
-            first(fields, "enable") or inherited_enable,
+            first_nonempty(fields, "enable") or inherited_enable,
         ))
 
     for path, values, inherited_enable in groups.get("VoIP / SIP", []):
         fields = {k.lower(): v for k, v in values.items()}
-        en = first(fields, "multienable", "enable") or inherited_enable
-        primary_user = first(fields, "authusername", "authuserid", "username")
-        primary_pass = first(fields, "authpassword", "password")
+        en = first_nonempty(fields, "multienable", "enable") or inherited_enable
+        primary_user = first_nonempty(fields, "authusername", "authuserid", "username")
+        primary_pass = first_nonempty(fields, "authpassword", "password")
         if primary_user is not None or primary_pass is not None:
-            ctx = first(fields, "directorynumber", "uri") or path
+            ctx = first_nonempty(fields, "directorynumber", "uri") or path
             sip.append((ctx, (primary_user, primary_pass), en))
-        multi_user = first(fields, "multiauthusername")
-        multi_pass = first(fields, "multiauthpassword")
+        multi_user = first_nonempty(fields, "multiauthusername")
+        multi_pass = first_nonempty(fields, "multiauthpassword")
         if multi_user is not None or multi_pass is not None:
-            ctx = first(fields, "multivoipnum") or path
+            ctx = first_nonempty(fields, "multivoipnum") or path
             sip.append((ctx, (multi_user, multi_pass), en))
 
     return select_accounts(admins + admin_config), select_accounts(ppp), select_accounts(sip)
@@ -1267,7 +1283,8 @@ class RouterClient:
                 status, data = self.http.request(path)
                 if status == 200:
                     docs[path] = data.decode("utf-8", "replace")
-        raise RouterError("No se reconoce la ruta/fórmula de backup de este firmware.")
+        self._dbg(f"Páginas exploradas sin encontrar fórmula/ruta de backup: {sorted(seen)}")
+        raise RouterError("No se reconoce la ruta/fórmula de backup de este firmware (usa --debug para más detalle).")
 
     def download_backup(self):
         candidates = self.backup_paths()
@@ -1378,6 +1395,9 @@ def main():
     print("Iniciando sesión...")
     try:
         client.login(username, password, force=args.force)
+        # Nota: `del password` solo borra la referencia Python, no sobrescribe la
+        # memoria subyacente (los str son inmutables); es un borrado best-effort,
+        # no una garantía criptográfica de borrado seguro.
         del password
         print("Descargando y verificando el backup en memoria...")
         backup = client.download_backup()
